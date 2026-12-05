@@ -1,0 +1,77 @@
+name: Render Dont Whistle After Dark
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/render.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unpack the studio
+        run: unzip -q studio.zip
+      - name: Install tools
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y libnss3 libdbus-1-3 libatk1.0-0 libasound2t64 libxrandr2 libxkbcommon-dev libxfixes3 libxcomposite1 libxdamage1 libatk-bridge2.0-0 libpango-1.0-0 libcairo2 libcups2 libgbm1 ffmpeg
+          npm install --no-audit --no-fund
+          mkdir -p public/audio out
+          ffmpeg -y -loglevel error -i audio.flac public/audio/dont-whistle.wav
+      - name: Render this part of the video
+        run: |
+          START=$(( ${{ matrix.chunk }} * 384 ))
+          END=$(( START + 383 ))
+          CONC=$(nproc)
+          if [ "$CONC" -gt 3 ]; then CONC=3; fi
+          for TRY in 1 2 3; do
+            if npx remotion render src/index.ts Final out/chunk.mp4 --props=projects/dont-whistle/final.json --gl=swangle --frames=$START-$END --concurrency=$CONC --muted --codec=h264 --crf=16 --timeout=240000; then
+              break
+            fi
+            echo "Try $TRY failed, trying again"
+          done
+          test -f out/chunk.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.chunk }}
+          path: out/chunk.mp4
+          retention-days: 3
+
+  join:
+    needs: render
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: parts
+      - name: Join the parts and add the sound
+        run: |
+          unzip -q studio.zip audio.flac
+          mkdir -p out
+          for I in 0 1 2 3 4 5 6 7 8 9 10 11; do echo "file 'parts/chunk-$I/chunk.mp4'"; done > list.txt
+          ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -i audio.flac -map 0:v -map 1:a -c:v libx264 -crf 17 -preset medium -pix_fmt yuv420p -af apad -c:a aac -b:a 192k -movflags +faststart -shortest out/dont-whistle.mp4
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finished-video
+          path: out/dont-whistle.mp4
+          retention-days: 14
+      - name: Publish the video as a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "video-${{ github.run_number }}" out/dont-whistle.mp4 --title "Dont Whistle After Dark" --notes "The finished render."
