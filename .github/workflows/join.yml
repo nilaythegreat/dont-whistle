@@ -1,0 +1,40 @@
+name: Join the finished parts
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  join:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update -y && sudo apt-get install -y ffmpeg unzip
+      - name: Download the parts from the last render
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN_ID=$(gh run list --workflow render.yml --limit 20 --json databaseId,conclusion -q 'map(select(.conclusion=="failure"))[0].databaseId')
+          echo "Using render run $RUN_ID"
+          gh run download "$RUN_ID" --pattern 'chunk-*' --dir parts
+          ls -R parts | head -40
+      - name: Join the parts and add the sound
+        run: |
+          unzip -q studio.zip audio.flac
+          mkdir -p out
+          for I in 0 1 2 3 4 5 6 7 8 9 10 11; do echo "file 'parts/chunk-$I/chunk.mp4'"; done > list.txt
+          ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -i audio.flac -map 0:v -map 1:a -c:v libx264 -crf 17 -preset medium -pix_fmt yuv420p -af apad -c:a aac -b:a 192k -movflags +faststart -shortest out/dont-whistle.mp4
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: finished-video
+          path: out/dont-whistle.mp4
+          retention-days: 14
+      - name: Publish the video as a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "video-final-${{ github.run_number }}" out/dont-whistle.mp4 --title "Dont Whistle After Dark" --notes "The finished render."
